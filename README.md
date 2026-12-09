@@ -122,7 +122,8 @@ observations that earlier versions got wrong or could not make:
 
 ## Installation
 
-Requires Python 3.9 or newer. No compiler, no htslib, no conda channel.
+Requires Python 3.10 or newer. No compiler, no htslib, no conda channel.
+Tested on Linux, Windows and macOS against 3.10 and 3.12 in CI.
 
 ```bash
 git clone https://github.com/shreejan-v/variantscope.git

@@ -6,14 +6,16 @@ VariantScope reads a VCF, computes the quality-control metrics that determine
 whether a variant call set can be trusted, and — the part most tools skip —
 explains what those metrics mean and flags the ones that look wrong.
 
+The GIAB NA12878 benchmark call set, 3.9 million variants, read in 79 seconds:
+
 ```
-  Sites analysed             3,000
-  Alternate alleles          3,056
-  SNVs                       2,693
-  Indels                       363
-  Ti/Tv                      2.022
-  Mean depth                  31.2x
-  Samples                        3
+  Sites analysed         3,893,341
+  Alternate alleles      3,935,734
+  SNVs                   3,359,117
+  Indels                   575,301
+  Ti/Tv                      2.104
+  Mean depth                779.4x
+  Samples                        1
 
   OK  No quality problems detected in the checks performed.
 ```
@@ -21,14 +23,20 @@ explains what those metrics mean and flags the ones that look wrong.
 Run the same file as an exome instead, and the interpretation changes:
 
 ```
-  WARN  1 issue worth reviewing before downstream analysis.
+  WARN  2 issues worth reviewing before downstream analysis.
 
-  [warn] Ti/Tv is 2.02, below the 2.8-3.3 expected for WES. A depressed ratio
+  [warn] Ti/Tv is 2.10, below the 2.8-3.3 expected for WES. A depressed ratio
          usually means false positives are diluting real variants; consider
          raising the quality or depth threshold.
+  [warn] 5.8 SNVs per indel is outside the expected range. A low value often
+         means indels are being over-called in low-complexity or repeat
+         regions, where alignment is unreliable.
 ```
 
-That is the whole idea. `2.02` is not good or bad on its own. It is healthy for
+Neither warning is a defect in the file. They are what a genome looks like
+when it is judged by exome expectations, which is the point.
+
+That is the whole idea. `2.10` is not good or bad on its own. It is healthy for
 a whole genome and poor for an exome, and a tool that only prints the number
 leaves the hard part to the reader.
 
@@ -53,6 +61,62 @@ coding sequence, because CpG dinucleotides deaminate to TpG and because
 selection has shaped which changes survive in exons. False positives are close
 to random, so they drag the ratio toward 0.5. A single number therefore tells
 you roughly what fraction of your calls are noise.
+
+---
+
+## Validation
+
+VariantScope was run against the [NIST Genome in a Bottle](https://www.nist.gov/programs-projects/genome-bottle)
+NA12878/HG001 benchmark call set (release v4.2.1, GRCh38, chromosomes 1–22,
+3,893,341 records). The counts below were then recomputed by a second,
+deliberately independent implementation that shares no code with the package —
+`docs/independent_count.py` — so that a mistake would have to have been made
+twice, in two different ways, to reach the same wrong answer.
+
+| Quantity | VariantScope | Independent count |
+|---|---:|---:|
+| Sites | 3,893,341 | 3,893,341 |
+| Alternate alleles | 3,935,734 | 3,935,734 |
+| SNV alleles | 3,359,117 | 3,359,117 |
+| Transitions | 2,276,811 | 2,276,811 |
+| Transversions | 1,082,306 | 1,082,306 |
+| Ti/Tv | 2.1037 | 2.1037 |
+| Multi-allelic sites | 42,393 | 42,393 |
+| Heterozygous genotypes | 2,362,317 | 2,362,317 |
+| Homozygous-alternate genotypes | 1,531,024 | 1,531,024 |
+| het / hom-alt | 1.5430 | 1.5430 |
+| Mean depth | 779.3815 | 779.3815 |
+
+The two implementations disagree about 458 alleles, all of them repeat
+expansions and contractions in microsatellites that change length *and*
+sequence. VariantScope calls them complex; the one-line rule most scripts use
+calls them insertions and deletions. The disagreement, and why the stricter
+definition is the right one, is worked through in
+[docs/validation_giab.md](docs/validation_giab.md).
+
+The whole file is processed in **79 seconds** using **132 MiB** of memory.
+Memory is dominated by two fixed-size reservoirs and the matplotlib import,
+neither of which grows with the input.
+
+### What the benchmark file exposed
+
+Running real data changed the tool. Three findings on this file were correct
+observations that earlier versions got wrong or could not make:
+
+- **Mean depth 779.4x is flagged, not praised.** GIAB sums DP across every
+  contributing platform, so it is not a coverage figure. VariantScope used to
+  call it "adequate for confident heterozygous calling", which was true in the
+  narrow sense and misleading in every other. Implausible depth for the
+  declared assay is now an `info` finding that names the likely cause.
+- **Depth is read at all.** This file carries FORMAT/DP but no INFO/DP, which
+  earlier versions reported as depth being unavailable. Since the
+  specification defines INFO/DP as depth combined across samples, the
+  per-sample values are now summed to reconstruct it, and `summary.json`
+  records which field the number came from.
+- **Density is computed over the contigs present.** The header declares 195
+  contigs totalling 3.1 Gb while the file covers chromosomes 1–22. Dividing by
+  the header total gave 1,255.95 variants per Mb; dividing by the 2.875 Gb
+  actually covered gives 1,354.20.
 
 ---
 
@@ -88,11 +152,19 @@ alike. The cost of that choice is listed under
 variantscope --vcf sample.vcf.gz --out results/ --assay wgs
 ```
 
-Generate the synthetic example data and run against it:
+Generate the synthetic example data and run against it, offline:
 
 ```bash
 python data/make_example_vcf.py > data/example.vcf
 variantscope --vcf data/example.vcf --out results/ --assay wgs
+```
+
+Or reproduce the numbers in [Validation](#validation) against real data:
+
+```bash
+curl -O https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/NA12878_HG001/NISTv4.2.1/GRCh38/HG001_GRCh38_1_22_v4.2.1_benchmark.vcf.gz
+variantscope --vcf HG001_GRCh38_1_22_v4.2.1_benchmark.vcf.gz --out results/giab --assay wgs
+python docs/independent_count.py HG001_GRCh38_1_22_v4.2.1_benchmark.vcf.gz
 ```
 
 ### Options
@@ -122,14 +194,14 @@ Exit codes: `0` success (including warnings), `1` the call set looks unusable,
 | **Variant composition** | SNV / insertion / deletion / MNP / complex / symbolic, per allele | Counted per alternate allele, not per site, so multi-allelic positions are not undercounted. |
 | **SNV:indel ratio** | SNVs per indel | A low value suggests indels are being over-called in low-complexity or repetitive regions, where alignment is unreliable. |
 | **Indel length spectrum** | Length change, deletions negative | Short indels should dominate. A heavy tail points at alignment problems. |
-| **Depth (DP)** | Mean, median, quartiles | Below ~10× a heterozygous site may have only one allele sampled, so heterozygotes are systematically called as homozygotes. |
+| **Depth (DP)** | Mean, median, quartiles, from INFO/DP or summed FORMAT/DP | Below ~10x a heterozygous site may have only one allele sampled, so heterozygotes are systematically called as homozygotes. A figure far above what the assay delivers usually means DP aggregates several callsets. |
 | **QUAL** | Distribution across sites | Shows where a sensible `--min-qual` threshold would sit. |
 | **Allele-frequency spectrum** | From INFO/AF, or AC/AN when AF is absent | Should be strongly L-shaped. A flat or U-shaped spectrum suggests genotyping error. |
 | **Pass rate** | Fraction of sites with FILTER PASS | Heavy rejection usually points upstream, to alignment or library prep. |
 | **Multi-allelic fraction** | Sites with more than one ALT | Many annotation tools silently use only the first ALT, so a high value means the VCF should be normalised first. |
 | **Known fraction** | Sites carrying a database ID | For human germline data a low value is a warning sign. For a non-model organism it carries no information at all. |
-| **Per sample** | Call rate, het/hom-alt, Ti/Tv, singletons, depth | Exposes the one bad sample in a cohort. |
-| **Variant density** | Variants per Mb | Computed only when the header declares contig lengths. |
+| **Per sample** | Call rate, het/hom-alt, Ti/Tv, singletons, depth | Exposes the one bad sample in a cohort. Singletons need three or more samples to mean anything. |
+| **Variant density** | Variants per Mb | Over the contigs that carry variants, so a single-chromosome extract is not divided by the whole reference. Needs declared contig lengths. |
 
 ### Interpretation thresholds
 
@@ -228,19 +300,37 @@ Stated plainly, because they determine whether this tool fits your problem:
 5. **Ti/Tv is computed over all SNVs**, including multi-allelic sites, where a
    second ALT allele is necessarily a transversion. This slightly depresses the
    ratio relative to tools that consider only biallelic sites, and the effect
-   grows with the multi-allelic fraction.
-6. **Singleton detection needs a cohort.** With fewer than three samples the
-   check is skipped, since every variant in a one-sample VCF is private by
-   definition.
-7. **Quantiles are estimates** above 200,000 observations. Mean, variance,
-   minimum, maximum and all counts remain exact at any scale.
+   grows with the multi-allelic fraction — 1.1% on the GIAB benchmark file,
+   where it is negligible, but worth checking before comparing this tool's
+   Ti/Tv against a published figure.
+6. **Singleton counts need a cohort.** Below three samples none is reported,
+   since every alternate allele in a one- or two-sample VCF is private by
+   definition and the count would simply equal the number of variants called.
+   The column is left empty rather than filled with that number.
+7. **Quantiles are estimates** above 200,000 observations, which a
+   whole-genome file always exceeds. `summary.json` records
+   `quantiles_exact: false` when this applies. Mean, variance, minimum,
+   maximum and all counts remain exact at any scale.
 8. **No annotation.** VariantScope does not predict consequence, assign
    pathogenicity or query any database. It judges the call set, not the
    variants. Use VEP or SnpEff for that, then run this on the result.
 9. **The example data is synthetic.** `data/example.vcf` is generated by
    `data/make_example_vcf.py` from simple probability distributions. It
-   demonstrates and tests the tool. It is not real sequencing data and must not
-   be used to benchmark anything.
+   demonstrates and tests the tool offline. It is not real sequencing data and
+   must not be used to benchmark anything — the figures quoted in
+   [Validation](#validation) come from the GIAB benchmark call set instead.
+10. **Depth may be reconstructed rather than read.** Where INFO/DP is absent,
+   FORMAT/DP is summed across samples, which is what the specification says
+   INFO/DP means. `summary.json` records `depth_source` so a consumer can tell
+   the two apart. Neither figure is checked against an alignment: if the
+   caller wrote a DP that aggregates several datasets, as GIAB does, the
+   number is not coverage and VariantScope can only say that it looks
+   implausible.
+11. **Variant density uses declared contig lengths.** Only contigs carrying at
+   least one variant count toward the denominator, so a single-chromosome
+   extract is not divided by the whole reference. A contig that genuinely has
+   no variants is therefore excluded too, which inflates density slightly on a
+   file that covers a chromosome without calling anything on it.
 
 ---
 
@@ -251,12 +341,16 @@ pip install pytest
 PYTHONPATH=src python -m pytest -q
 ```
 
-66 tests. The core of the suite is a six-variant VCF in `tests/conftest.py`
+75 tests. The core of the suite is a six-variant VCF in `tests/conftest.py`
 whose every expected value — 5 SNV alleles, 2 transitions, 3 transversions,
 Ti/Tv = 2/3, one +1 insertion, one −2 deletion — can be verified by reading the
 file rather than by trusting the code. Welford's algorithm is checked against
 Python's `statistics` module, and reservoir sampling is checked for bounded
 memory and unchanged exact statistics.
+
+Separate fixtures cover the behaviours real data forced: a three-sample cohort
+where singleton counts are defined, a VCF carrying FORMAT/DP but no INFO/DP,
+and a header declaring more reference than the records cover.
 
 ---
 

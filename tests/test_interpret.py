@@ -99,3 +99,71 @@ def test_verdict_is_ok_when_nothing_is_wrong():
     level, message = overall_verdict([Finding("ok", "x", 1.0, "-", "fine")])
     assert level == "ok"
     assert "No quality problems" in message
+
+
+_DEEP_VCF = """##fileformat=VCFv4.2
+##contig=<ID=chr1,length=1000>
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Depth">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1
+chr1\t100\t.\tA\tG\t50\tPASS\tDP=800\tGT\t0/1
+chr1\t200\t.\tC\tT\t50\tPASS\tDP=800\tGT\t0/1
+"""
+
+
+def _stats_from_text(tmp_path, text):
+    path = tmp_path / "deep.vcf"
+    path.write_text(text, encoding="utf-8")
+    header, variants = read_vcf(str(path))
+    return compute_stats(header, variants)
+
+
+def test_implausible_germline_depth_is_flagged_for_wgs(tmp_path):
+    """800x is not whole-genome coverage, and saying "adequate" would mislead.
+
+    The usual cause is a DP field that sums several callsets or platforms, in
+    which case the number is not a coverage figure at all.
+    """
+    stats = _stats_from_text(tmp_path, _DEEP_VCF)
+    finding = _findings_for(stats, assay="wgs")["depth"]
+
+    assert finding.level == "info"
+    assert "aggregates" in finding.message
+    assert "adequate" not in finding.message
+
+
+def test_implausible_depth_is_not_flagged_without_an_assay(tmp_path):
+    """Targeted sequencing really does run this deep, so `unknown` withholds."""
+    stats = _stats_from_text(tmp_path, _DEEP_VCF)
+    finding = _findings_for(stats, assay="unknown")["depth"]
+
+    assert finding.level == "ok"
+
+
+def test_reconstructed_depth_says_so(format_depth_vcf):
+    """A figure summed from FORMAT/DP is labelled, not passed off as INFO/DP."""
+    header, variants = read_vcf(str(format_depth_vcf))
+    stats = compute_stats(header, variants)
+    finding = _findings_for(stats, assay="wgs")["depth"]
+
+    assert "FORMAT/DP" in finding.message
+
+
+_NO_DEPTH_VCF = """##fileformat=VCFv4.2
+##contig=<ID=chr1,length=1000>
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	S1
+chr1	100	.	A	G	50	PASS	.	GT	0/1
+chr1	200	.	C	T	50	PASS	.	GT	0/1
+"""
+
+
+def test_absent_depth_names_both_fields(tmp_path):
+    """With no DP anywhere, the message must not claim only INFO/DP was sought."""
+    stats = _stats_from_text(tmp_path, _NO_DEPTH_VCF)
+    finding = _findings_for(stats, assay="wgs")["depth"]
+
+    assert stats.depth_source is None
+    assert finding.level == "info"
+    assert "INFO/DP" in finding.message
+    assert "FORMAT/DP" in finding.message

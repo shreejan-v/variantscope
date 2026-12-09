@@ -47,6 +47,11 @@ ASSAY_EXPECTATIONS: dict[str, dict[str, tuple[float, float]]] = {
 # binomial sampling of the two alleles to be reliable.
 MIN_RELIABLE_DEPTH = 10.0
 
+# A germline genome or exome sequenced to this depth is unusual enough to
+# be worth a note: in practice it almost always means DP aggregates several
+# datasets, or that the file is targeted data mislabelled as whole-genome.
+IMPLAUSIBLE_GERMLINE_DEPTH = 500.0
+
 # A call rate below this usually means the sample failed, not that the
 # genome is unusual.
 MIN_CALL_RATE = 0.90
@@ -96,7 +101,7 @@ def evaluate(stats: VariantStats, assay: str = "unknown") -> list[Finding]:
 
     findings.extend(_check_ti_tv(stats, assay, expectations))
     findings.extend(_check_snv_indel(stats, assay, expectations))
-    findings.extend(_check_depth(stats))
+    findings.extend(_check_depth(stats, assay))
     findings.extend(_check_filters(stats))
     findings.extend(_check_multiallelic(stats))
     findings.extend(_check_known_fraction(stats))
@@ -210,7 +215,7 @@ def _check_snv_indel(stats: VariantStats, assay: str, exp: dict) -> list[Finding
     ]
 
 
-def _check_depth(stats: VariantStats) -> list[Finding]:
+def _check_depth(stats: VariantStats, assay: str = "unknown") -> list[Finding]:
     mean_depth = stats.depth.mean
     if mean_depth is None:
         return [
@@ -218,12 +223,21 @@ def _check_depth(stats: VariantStats) -> list[Finding]:
                 "info",
                 "depth",
                 None,
-                "INFO/DP present",
-                "No INFO/DP field was found, so depth could not be assessed. "
-                "Depth is the main determinant of whether heterozygous sites "
-                "can be called at all.",
+                "DP present",
+                "Neither INFO/DP nor FORMAT/DP was found, so depth could not "
+                "be assessed. Depth is the main determinant of whether "
+                "heterozygous sites can be called at all.",
             )
         ]
+    # Where the number came from changes how much weight it deserves, so it
+    # is stated rather than left for the reader to guess.
+    origin = (
+        " The figure is the sum of FORMAT/DP across samples, since INFO/DP is "
+        "absent."
+        if stats.depth_source == "FORMAT/DP"
+        else ""
+    )
+
     if mean_depth < MIN_RELIABLE_DEPTH:
         return [
             Finding(
@@ -233,9 +247,26 @@ def _check_depth(stats: VariantStats) -> list[Finding]:
                 f">= {MIN_RELIABLE_DEPTH:.0f}x",
                 f"Mean site depth is {mean_depth:.1f}x. Below about "
                 f"{MIN_RELIABLE_DEPTH:.0f}x, heterozygous sites are systematically "
-                "missed because one of the two alleles may not be sampled at all.",
+                "missed because one of the two alleles may not be sampled at all."
+                + origin,
             )
         ]
+
+    if assay in ("wgs", "wes") and mean_depth > IMPLAUSIBLE_GERMLINE_DEPTH:
+        return [
+            Finding(
+                "info",
+                "depth",
+                mean_depth,
+                f"<= {IMPLAUSIBLE_GERMLINE_DEPTH:.0f}x for {assay.upper()}",
+                f"Mean site depth is {mean_depth:.1f}x, far above what "
+                f"{assay.upper()} sequencing delivers. DP most likely aggregates "
+                "several callsets or platforms, in which case it is not a "
+                "coverage figure and the depth checks below do not apply to it."
+                + origin,
+            )
+        ]
+
     return [
         Finding(
             "ok",
@@ -243,7 +274,7 @@ def _check_depth(stats: VariantStats) -> list[Finding]:
             mean_depth,
             f">= {MIN_RELIABLE_DEPTH:.0f}x",
             f"Mean site depth is {mean_depth:.1f}x, adequate for confident "
-            "heterozygous calling.",
+            "heterozygous calling." + origin,
         )
     ]
 

@@ -37,6 +37,10 @@ SUBSTITUTION_CLASSES = ["C>A", "C>G", "C>T", "T>A", "T>C", "T>G"]
 # 200k is far more than any plot resolves, and bounds memory at a few MB.
 RESERVOIR_SIZE = 200_000
 
+# Below this many samples a singleton count carries no information: every
+# alternate allele in a one- or two-sample VCF is private by definition.
+MIN_COHORT_FOR_SINGLETONS = 3
+
 
 class StreamingNumeric:
     """Exact count/mean/variance/min/max, plus a reservoir for quantiles.
@@ -209,6 +213,23 @@ class SampleStats:
     singletons: int = 0
     depth: StreamingNumeric = field(default_factory=StreamingNumeric)
 
+    # How many samples the file declares, needed to decide whether this
+    # sample's singleton count means anything.
+    cohort_size: int = 1
+
+    @property
+    def reportable_singletons(self) -> int | None:
+        """Singleton count, or None when the cohort is too small to define one.
+
+        A singleton is an alternate allele carried by exactly one sample.  In a
+        one- or two-sample VCF every variant qualifies, so the count simply
+        equals the number of variants called and says nothing about the sample.
+        Reported as absent rather than as a number that looks like a result.
+        """
+        if self.cohort_size < MIN_COHORT_FOR_SINGLETONS:
+            return None
+        return self.singletons
+
     @property
     def call_rate(self) -> float | None:
         total = self.called + self.missing
@@ -239,7 +260,7 @@ class SampleStats:
             "hom_alt": self.hom_alt,
             "het_hom_alt_ratio": self.het_hom_ratio,
             "ti_tv": self.ti_tv,
-            "singletons": self.singletons,
+            "singletons": self.reportable_singletons,
             "mean_depth": self.depth.mean,
             "median_depth": self.depth.median,
         }
@@ -274,6 +295,10 @@ class VariantStats:
 
     samples: dict[str, SampleStats] = field(default_factory=dict)
     contig_lengths: dict[str, int | None] = field(default_factory=dict)
+
+    # Which field the site depths were read from, so the report can say
+    # whether the figure was written by the caller or reconstructed here.
+    depth_source: str | None = None
 
     # Records we could not interpret, kept so the report can be honest
     # about coverage rather than silently dropping them.
@@ -311,9 +336,30 @@ class VariantStats:
         return sum(lengths) if lengths else None
 
     @property
+    def density_basis(self) -> int | None:
+        """Summed length of the contigs that actually carry variants.
+
+        The header of a human VCF declares every contig in the reference,
+        including alternate scaffolds, decoys and the chromosomes the file
+        does not cover.  Dividing by that total understates density for any
+        file restricted to part of the genome: a chromosome-22 VCF would be
+        divided by three gigabases.  Restricting the denominator to contigs
+        carrying at least one variant makes the figure mean what it says.
+        """
+        lengths = [
+            self.contig_lengths[name]
+            for name in self.per_chrom
+            if self.contig_lengths.get(name)
+        ]
+        return sum(lengths) if lengths else None
+
+    @property
     def variants_per_mb(self) -> float | None:
-        """Variant density, available only when the header declares contig lengths."""
-        length = self.genome_length
+        """Variant density over the contigs present in the file.
+
+        Available only when the header declares a length for them.
+        """
+        length = self.density_basis
         if not length:
             return None
         return self.sites_total / (length / 1_000_000)
@@ -330,6 +376,34 @@ def _extract_depth(variant: Variant) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _extract_site_depth(variant: Variant) -> tuple[float, str] | None:
+    """Site depth and the field it came from.
+
+    INFO/DP is the usual home, and the specification defines it as the depth
+    combined across samples.  Several widely used call sets omit it while
+    carrying FORMAT/DP for every sample, so the per-sample values are summed
+    to reconstruct the same quantity.  The source travels with the number,
+    because a reconstructed figure should not be mistaken for one the caller
+    wrote itself.
+    """
+    info_depth = _extract_depth(variant)
+    if info_depth is not None:
+        return info_depth, "INFO/DP"
+
+    total = 0.0
+    seen = False
+    for sample in variant.samples:
+        raw = sample.get("DP")
+        if not raw or raw == ".":
+            continue
+        try:
+            total += float(raw)
+        except ValueError:
+            continue
+        seen = True
+    return (total, "FORMAT/DP") if seen else None
 
 
 def _extract_allele_freq(variant: Variant) -> list[float]:
@@ -393,7 +467,9 @@ def compute_stats(
     """
     stats = VariantStats(contig_lengths=dict(header.contigs))
     for name in header.samples:
-        stats.samples[name] = SampleStats(name=name)
+        stats.samples[name] = SampleStats(
+            name=name, cohort_size=len(header.samples)
+        )
 
     for variant in variants:
         # Record filter status before applying any user filtering, so the
@@ -423,9 +499,11 @@ def compute_stats(
         if variant.qual is not None:
             stats.qual.add(variant.qual)
 
-        depth = _extract_depth(variant)
-        if depth is not None:
-            stats.depth.add(depth)
+        site_depth = _extract_site_depth(variant)
+        if site_depth is not None:
+            value, source = site_depth
+            stats.depth.add(value)
+            stats.depth_source = source
 
         for freq in _extract_allele_freq(variant):
             if 0.0 <= freq <= 1.0:

@@ -68,6 +68,8 @@ def write_tables(stats: VariantStats, outdir: Path) -> dict[str, str]:
         ["mean_depth", _round(stats.depth.mean, 2)],
         ["median_depth", _round(stats.depth.median, 2)],
         ["variants_per_mb", _round(stats.variants_per_mb, 2)],
+        ["density_basis_bp", stats.density_basis],
+        ["depth_source", stats.depth_source or ""],
     ]
     tables["summary"] = _write_tsv(outdir / "summary.tsv", ["metric", "value"], summary_rows)
 
@@ -172,8 +174,10 @@ def build_summary(
             "pass_rate": stats.pass_rate,
             "known_fraction": stats.known_fraction,
             "variants_per_mb": stats.variants_per_mb,
+            "density_basis_bp": stats.density_basis,
             "qual": stats.qual.summary(),
             "depth": stats.depth.summary(),
+            "depth_source": stats.depth_source,
             "allele_frequency": stats.allele_freq.summary(),
             "substitutions": dict(stats.substitutions),
             "per_chromosome": dict(stats.per_chrom),

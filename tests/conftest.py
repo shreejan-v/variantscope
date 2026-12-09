@@ -62,3 +62,60 @@ def example_vcf():
     if not path.exists():
         pytest.skip("data/example.vcf not generated")
     return path
+
+# Three samples, so that a singleton count is defined at all.
+#   chr1 100  carried only by S1   -> singleton for S1
+#   chr1 200  carried only by S2   -> singleton for S2
+#   chr1 300  carried by S1 and S2 -> not a singleton for anyone
+COHORT_VCF = """##fileformat=VCFv4.2
+##contig=<ID=chr1,length=1000>
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	S1	S2	S3
+chr1	100	.	A	G	50	PASS	.	GT	0/1	0/0	0/0
+chr1	200	.	C	T	50	PASS	.	GT	0/0	1/1	0/0
+chr1	300	.	G	A	50	PASS	.	GT	0/1	0/1	0/0
+"""
+
+# FORMAT/DP for two samples, no INFO/DP anywhere.  Site depths are therefore
+# 12 + 8 = 20 and 18 + 22 = 40, giving a mean site depth of 30, while each
+# sample's own mean is 15.
+FORMAT_DEPTH_VCF = """##fileformat=VCFv4.2
+##contig=<ID=chr1,length=1000>
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Depth">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	S1	S2
+chr1	100	.	A	G	50	PASS	.	GT:DP	0/1:12	0/1:8
+chr1	200	.	C	T	50	PASS	.	GT:DP	0/1:18	0/1:22
+"""
+
+# A header declaring 10 kb of reference while the records cover only the
+# 1 kb chr1 - the shape of any single-chromosome extract.
+PARTIAL_GENOME_VCF = """##fileformat=VCFv4.2
+##contig=<ID=chr1,length=1000>
+##contig=<ID=chr2,length=9000>
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	S1
+chr1	100	.	A	G	50	PASS	.	GT	0/1
+chr1	200	.	C	T	50	PASS	.	GT	0/1
+"""
+
+
+def _write(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def cohort_vcf(tmp_path):
+    return _write(tmp_path, "cohort.vcf", COHORT_VCF)
+
+
+@pytest.fixture
+def format_depth_vcf(tmp_path):
+    return _write(tmp_path, "format_depth.vcf", FORMAT_DEPTH_VCF)
+
+
+@pytest.fixture
+def partial_genome_vcf(tmp_path):
+    return _write(tmp_path, "partial.vcf", PARTIAL_GENOME_VCF)

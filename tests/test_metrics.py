@@ -187,3 +187,69 @@ class TestStreamingNumeric:
         assert accumulator.mean is None
         assert accumulator.stdev is None
         assert accumulator.median is None
+
+
+def test_singletons_withheld_below_a_real_cohort(minimal_vcf):
+    """Two samples cannot define a singleton, so no number is reported.
+
+    Every alternate allele in a one- or two-sample VCF is private to its
+    carrier, which would make the count equal the variant count and look
+    like a result while carrying no information.
+    """
+    header, variants = read_vcf(str(minimal_vcf))
+    stats = compute_stats(header, variants)
+
+    for sample in stats.samples.values():
+        assert sample.cohort_size == 2
+        assert sample.reportable_singletons is None
+        assert sample.to_dict()["singletons"] is None
+
+
+def test_singletons_counted_for_a_three_sample_cohort(cohort_vcf):
+    header, variants = read_vcf(str(cohort_vcf))
+    stats = compute_stats(header, variants)
+
+    assert stats.samples["S1"].reportable_singletons == 1
+    assert stats.samples["S2"].reportable_singletons == 1
+    assert stats.samples["S3"].reportable_singletons == 0
+
+
+def test_site_depth_falls_back_to_summed_format_dp(format_depth_vcf):
+    """With no INFO/DP, site depth is the sum across samples.
+
+    INFO/DP is defined as the depth combined across samples, so summing
+    FORMAT/DP reconstructs the same quantity: 12+8 and 18+22, mean 30.
+    """
+    header, variants = read_vcf(str(format_depth_vcf))
+    stats = compute_stats(header, variants)
+
+    assert stats.depth_source == "FORMAT/DP"
+    assert stats.depth.mean == pytest.approx(30.0)
+    # Each sample's own depth is untouched by the site-level reconstruction.
+    assert stats.samples["S1"].depth.mean == pytest.approx(15.0)
+    assert stats.samples["S2"].depth.mean == pytest.approx(15.0)
+
+
+def test_info_dp_is_preferred_over_format_dp(minimal_vcf):
+    """When the caller wrote INFO/DP, that is what gets used."""
+    header, variants = read_vcf(str(minimal_vcf))
+    stats = compute_stats(header, variants)
+
+    assert stats.depth_source == "INFO/DP"
+    # The INFO values are 30, 40, 10, 25, 20, 50.
+    assert stats.depth.mean == pytest.approx(175 / 6)
+
+
+def test_density_uses_only_contigs_carrying_variants(partial_genome_vcf):
+    """A single-chromosome extract is not divided by the whole reference.
+
+    The header declares 10 kb; only the 1 kb chr1 carries records, so two
+    variants are 2000 per Mb and not the 200 that the full header total
+    would give.
+    """
+    header, variants = read_vcf(str(partial_genome_vcf))
+    stats = compute_stats(header, variants)
+
+    assert stats.genome_length == 10_000
+    assert stats.density_basis == 1_000
+    assert stats.variants_per_mb == pytest.approx(2000.0)
